@@ -7,7 +7,7 @@ __pycache__/
 venv/
 outputs/
 checkpoints/
-data/
+/data/
 *.pt
 *.pth
 tmp/

@@ -10,6 +10,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = {file = "LICENSE"}
 dependencies = [
+  "albumentations>=2.0,<3.0",
   "numpy>=1.24",
   "Pillow>=10.0",
   "torch>=2.2",

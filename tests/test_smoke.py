@@ -20,7 +20,9 @@ def test_tiny_model_train_and_eval_outputs():
     model.train()
     query, gallery = model(images, images.flip(-1))
     assert query.ssa_descriptor.shape == (2, 240)
+    assert query.ssa_features.shape[:2] == (2, 240)
     assert gallery.shs_logits.shape == (2, 3)
+    assert gallery.backbone_logits.shape == (2, 3)
 
 
 def test_hral_is_finite_and_shape_preserving():

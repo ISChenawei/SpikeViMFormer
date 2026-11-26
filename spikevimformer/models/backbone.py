@@ -13,7 +13,7 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
-from .neurons import NormalizedIntegerLIF
+from .neurons import NormalizedIntegerSpike
 
 
 class DropPath(nn.Module):
@@ -99,11 +99,11 @@ class SepConv_Spike(nn.Module):
     ) -> None:
         super().__init__()
         hidden = expansion_ratio * dim
-        self.spike1 = NormalizedIntegerLIF()
+        self.spike1 = NormalizedIntegerSpike()
         self.pwconv1 = nn.Sequential(
             nn.Conv2d(dim, hidden, 1, bias=bias), nn.BatchNorm2d(hidden)
         )
-        self.spike2 = NormalizedIntegerLIF()
+        self.spike2 = NormalizedIntegerSpike()
         self.dwconv = nn.Sequential(
             nn.Conv2d(
                 hidden,
@@ -115,7 +115,7 @@ class SepConv_Spike(nn.Module):
             ),
             nn.BatchNorm2d(hidden),
         )
-        self.spike3 = NormalizedIntegerLIF()
+        self.spike3 = NormalizedIntegerSpike()
         self.pwconv2 = nn.Sequential(
             nn.Conv2d(hidden, dim, 1, bias=bias), nn.BatchNorm2d(dim)
         )
@@ -131,10 +131,10 @@ class MS_ConvBlock_spike_SepConv(nn.Module):
         super().__init__()
         self.Conv = SepConv_Spike(dim=dim)
         self.mlp_ratio = mlp_ratio
-        self.spike1 = NormalizedIntegerLIF()
+        self.spike1 = NormalizedIntegerSpike()
         self.conv1 = nn.Conv2d(dim, dim * mlp_ratio, 3, padding=1, bias=False)
         self.bn1 = nn.BatchNorm2d(dim * mlp_ratio)
-        self.spike2 = NormalizedIntegerLIF()
+        self.spike2 = NormalizedIntegerSpike()
         self.conv2 = nn.Conv2d(dim * mlp_ratio, dim, 3, padding=1, bias=False)
         self.bn2 = nn.BatchNorm2d(dim)
 
@@ -156,19 +156,19 @@ class MS_MLP(nn.Module):
         super().__init__()
         self.fc1_conv = nn.Conv1d(in_features, hidden_features, 1)
         self.fc1_bn = nn.BatchNorm1d(hidden_features)
-        self.fc1_spike = NormalizedIntegerLIF()
+        self.fc1_spike = NormalizedIntegerSpike()
         self.fc2_conv = nn.Conv1d(hidden_features, in_features, 1)
         self.fc2_bn = nn.BatchNorm1d(in_features)
-        self.fc2_spike = NormalizedIntegerLIF()
+        self.fc2_spike = NormalizedIntegerSpike()
         self.c_hidden = hidden_features
 
     def forward(self, x: Tensor) -> Tensor:
         batch, channels, height, width = x.shape
         length = height * width
         x = self.fc1_conv(self.fc1_spike(x.flatten(2)))
-        x = self.fc1_bn(x).reshape(batch, self.c_hidden, length)
+        x = self.fc1_bn(x).reshape(batch, self.c_hidden, length).contiguous()
         x = self.fc2_conv(self.fc2_spike(x))
-        return self.fc2_bn(x).reshape(batch, channels, height, width)
+        return self.fc2_bn(x).reshape(batch, channels, height, width).contiguous()
 
 
 class MS_Attention_linear(nn.Module):
@@ -181,20 +181,20 @@ class MS_Attention_linear(nn.Module):
         self.lamda_ratio = lamda_ratio
         value_dim = dim * lamda_ratio
 
-        self.head_spike = NormalizedIntegerLIF()
+        self.head_spike = NormalizedIntegerSpike()
         self.q_conv = nn.Sequential(
             nn.Conv2d(dim, dim, 1, bias=False), nn.BatchNorm2d(dim)
         )
-        self.q_spike = NormalizedIntegerLIF()
+        self.q_spike = NormalizedIntegerSpike()
         self.k_conv = nn.Sequential(
             nn.Conv2d(dim, dim, 1, bias=False), nn.BatchNorm2d(dim)
         )
-        self.k_spike = NormalizedIntegerLIF()
+        self.k_spike = NormalizedIntegerSpike()
         self.v_conv = nn.Sequential(
             nn.Conv2d(dim, value_dim, 1, bias=False), nn.BatchNorm2d(value_dim)
         )
-        self.v_spike = NormalizedIntegerLIF()
-        self.attn_spike = NormalizedIntegerLIF()
+        self.v_spike = NormalizedIntegerSpike()
+        self.attn_spike = NormalizedIntegerSpike()
         self.proj_conv = nn.Sequential(
             nn.Conv2d(value_dim, dim, 1, bias=False), nn.BatchNorm2d(dim)
         )
@@ -219,7 +219,7 @@ class MS_Attention_linear(nn.Module):
             self.v_spike(self.v_conv(x)), value_channels // self.num_heads
         )
         x = (q @ k.transpose(-2, -1) @ v) * (self.scale * 2)
-        x = x.transpose(2, 3).reshape(batch, value_channels, height * width)
+        x = x.transpose(2, 3).reshape(batch, value_channels, height * width).contiguous()
         x = self.attn_spike(x).reshape(batch, value_channels, height, width)
         return self.proj_conv(x)
 
@@ -261,7 +261,7 @@ class MS_DownSampling(nn.Module):
         self.encode_bn = nn.BatchNorm2d(embed_dims)
         self.first_layer = first_layer
         if not first_layer:
-            self.encode_spike = NormalizedIntegerLIF()
+            self.encode_spike = NormalizedIntegerSpike()
 
     def forward(self, x: Tensor) -> Tensor:
         if hasattr(self, "encode_spike"):
@@ -334,21 +334,21 @@ class SpikeTransformerBackbone(nn.Module):
         )
 
     def forward(self, x: Tensor) -> tuple[Tensor, tuple[Tensor, ...]]:
-        x = self.downsample1_1(x)
+        stage1 = self.downsample1_1(x)
         for block in self.ConvBlock1_1:
-            x = block(x)
-        stage1 = self.downsample1_2(x)
-        for block in self.ConvBlock1_2:
             stage1 = block(stage1)
-        stage2 = self.downsample2(stage1)
+        stage2 = self.downsample1_2(stage1)
+        for block in self.ConvBlock1_2:
+            stage2 = block(stage2)
+        stage3 = self.downsample2(stage2)
         for block in self.ConvBlock2_1:
-            stage2 = block(stage2)
-        for block in self.ConvBlock2_2:
-            stage2 = block(stage2)
-        stage3 = self.downsample3(stage2)
-        for block in self.block3:
             stage3 = block(stage3)
-        stage4 = self.downsample4(stage3)
+        for block in self.ConvBlock2_2:
+            stage3 = block(stage3)
+        stage4 = self.downsample3(stage3)
+        for block in self.block3:
+            stage4 = block(stage4)
+        stage4 = self.downsample4(stage4)
         for block in self.block4:
             stage4 = block(stage4)
         return stage4, (stage1, stage2, stage3, stage4)

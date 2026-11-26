@@ -11,7 +11,7 @@ from torch.utils.data import DataLoader
 from spikevimformer.data import GeoImageDataset, build_dataset_paths, build_transforms
 from spikevimformer.engine import evaluate_retrieval
 from spikevimformer.models import build_model
-from spikevimformer.utils import load_checkpoint
+from spikevimformer.utils.checkpoint import checkpoint_model_state
 
 
 def parse_args() -> argparse.Namespace:
@@ -39,15 +39,23 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
     device = torch.device(args.device)
-    metadata = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
-    config = metadata.get("config", {}) if isinstance(metadata, dict) else {}
-    variant = args.variant or config.get("variant", "small")
+    checkpoint = torch.load(args.checkpoint, map_location="cpu", weights_only=True)
+    config = checkpoint.get("config", {})
+    state = checkpoint_model_state(checkpoint)
+    classifier = state.get("classifier.classifier.0.weight")
+    projection = state.get("classifier.add_block.0.weight")
+    original_variant = (
+        {240: "tiny", 360: "small"}.get(projection.shape[1]) if projection is not None else None
+    )
+    variant = args.variant or config.get("variant") or original_variant or "small"
     num_classes = args.num_classes or config.get("num_classes")
+    if num_classes is None and classifier is not None:
+        num_classes = classifier.shape[0]
     if num_classes is None:
         raise ValueError("--num-classes is required for a checkpoint without metadata")
 
     model = build_model(int(num_classes), variant).to(device)
-    load_checkpoint(args.checkpoint, model)
+    model.load_state_dict(state, strict=True)
     transform = build_transforms(args.image_size, training=False)
     paths = build_dataset_paths(
         args.data_root, args.dataset, args.direction, args.altitude

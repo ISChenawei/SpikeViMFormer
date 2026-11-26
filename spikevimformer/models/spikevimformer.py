@@ -2,28 +2,25 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from typing import NamedTuple
 
 import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
 from .backbone import build_backbone, load_pretrained_backbone
-from .blocks import (
-    ClassificationHead,
-    SpikeDrivenHybridStateSpace,
-    SpikeDrivenSelectiveAttention,
-)
+from .blocks import ClassBlock, EfficientViMBlock, MLLABlockSNN
 
 
-@dataclass
-class ModelOutput:
-    """Outputs used by the three training objectives."""
+class ModelOutput(NamedTuple):
+    """Training outputs in a container compatible with DataParallel gathering."""
 
     descriptor: Tensor
     ssa_descriptor: Tensor | None = None
     shs_logits: Tensor | None = None
     shs_embedding: Tensor | None = None
+    ssa_features: Tensor | None = None
+    backbone_logits: Tensor | None = None
 
 
 class SpikeViMFormer(nn.Module):
@@ -39,9 +36,10 @@ class SpikeViMFormer(nn.Module):
         self.variant = variant
         self.backbone = build_backbone(variant)
         channels = self.backbone.out_channels
-        self.ssa = SpikeDrivenSelectiveAttention(channels)
-        self.shs = SpikeDrivenHybridStateSpace(channels)
-        self.classifier = ClassificationHead(channels, num_classes)
+        self.ssa = MLLABlockSNN(channels)
+        self.backbone_classifier = ClassBlock(channels, num_classes, 0.5, return_f=True)
+        self.classifier = ClassBlock(channels, num_classes, 0.5, return_f=True)
+        self.shs = EfficientViMBlock(channels)
         self.logit_scale = nn.Parameter(torch.tensor(1 / 0.07).log())
 
     @property
@@ -55,19 +53,22 @@ class SpikeViMFormer(nn.Module):
 
     def encode(self, images: Tensor) -> ModelOutput:
         feature_map, _ = self.backbone(images)
-        descriptor = F.normalize(feature_map.mean(dim=(-2, -1)), dim=-1)
+        descriptor = feature_map.mean(dim=(-2, -1))
         if not self.training:
-            return ModelOutput(descriptor=descriptor)
+            return ModelOutput(descriptor=F.normalize(descriptor.float(), dim=-1))
 
-        ssa_map = self.ssa(feature_map)
-        ssa_descriptor = F.normalize(ssa_map.mean(dim=(-2, -1)), dim=-1)
+        ssa_features = self.ssa(feature_map.flatten(2))
+        ssa_descriptor = F.normalize(ssa_features.mean(dim=-1).float(), dim=-1)
         shs_map = self.shs(feature_map)
+        backbone_logits, _ = self.backbone_classifier(descriptor)
         shs_logits, shs_embedding = self.classifier(shs_map.mean(dim=(-2, -1)))
         return ModelOutput(
             descriptor=descriptor,
             ssa_descriptor=ssa_descriptor,
             shs_logits=shs_logits,
             shs_embedding=shs_embedding,
+            ssa_features=ssa_features,
+            backbone_logits=backbone_logits,
         )
 
     def forward(

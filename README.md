@@ -120,9 +120,10 @@ For development and testing:
 pip install -e ".[dev]"
 ```
 
-The core implementation depends only on PyTorch, TorchVision, NumPy, Pillow, and tqdm.
-NI-LIF is implemented directly in this repository, so no embedded third-party spiking
-framework is required.
+The implementation depends on PyTorch, TorchVision, NumPy, Pillow, tqdm, and
+Albumentations 2.x (which installs OpenCV) for the original data augmentation recipe.
+The normalized integer spike operator is implemented in PyTorch. It clips activations
+to `[0, 4]`, rounds, and divides by four, using the original straight-through gradient.
 
 ## <a id="required-backbone-pre-training"></a>📦 Required Backbone Pre-training
 
@@ -212,6 +213,23 @@ data/
 
 The drone and satellite training folders must use matching location directory names. The
 data loader automatically keeps shared identities and maps them to contiguous class labels.
+For both retrieval directions, training pairs the first satellite image at each shared
+location with every drone image there. The direction selects the evaluation query and
+gallery folders. Evaluation preserves location names across both views. Evaluation can
+run with the test folders alone.
+
+Training applies a synchronized horizontal flip to each pair, followed by the original
+view-specific JPEG compression, color jitter, blur/sharpening, and dropout augmentations.
+Only satellite images receive random 90-degree rotations. Both views use ImageNet
+normalization; evaluation uses only resizing and normalization. The active original
+Albumentations recipe is ported to the 2.x API; optional weather experiments are not enabled.
+Each training batch contains distinct location identities, avoiding false negatives in
+the contrastive loss. The sampler randomizes groups with equal remaining sample counts
+each time they are selected, so each location sees a wider range of negatives over an
+epoch. It also shuffles the batch order and the sample order within each batch. The
+effective batch size is capped by the number of shared locations and incomplete batches
+are dropped.
+Training requires at least two shared locations and `--batch-size` of at least two.
 
 ## <a id="project-structure"></a>🗂️ Project Structure
 
@@ -221,12 +239,14 @@ SpikeViMFormer/
 │   ├── data/                 # Dataset discovery and image transformations
 │   ├── engine/               # Training and retrieval evaluation loops
 │   ├── losses/               # InfoNCE, SSA alignment, and HRAL
-│   ├── models/               # NI-LIF, backbone, SSA, SHS, and full model
+│   ├── models/               # Spike quantization, backbone, SSA, SHS, and full model
 │   └── utils/                # Checkpoint and reproducibility utilities
 ├── scripts/
 │   ├── train.py              # Unified training entry point
 │   └── evaluate.py           # Unified evaluation entry point
 ├── tests/
+│   ├── test_data.py          # Dataset paths, pairing, labels, and transformations
+│   ├── test_sampler.py       # Distinct-location contrastive batches
 │   └── test_smoke.py         # Model and HRAL smoke tests
 ├── pyproject.toml
 └── requirements.txt
@@ -234,9 +254,16 @@ SpikeViMFormer/
 
 ## <a id="training"></a>🚀 Training
 
-The default configuration follows the main paper settings: 384 × 384 input resolution,
-5 epochs, batch size 64, AdamW with an initial learning rate of `1e-4`, HRAL `k=15`,
-SSA weight `0.6`, and SHS weight `0.54`.
+The portable training defaults follow the supplied original training script: 384 × 384
+inputs, 5 epochs, batch size 64, AdamW with learning rate `1e-3` and weight decay `0.01`,
+linear warmup for 10% of the planned steps, and cosine decay. The trainer uses
+InfoNCE with 0.1 label smoothing, full spatial SSA alignment (weight 0.6), both
+classification heads (weight 0.54), and sample-relation HRAL (`k=20`, weight 2).
+
+The progress bar reports current loss, its epoch mean, each weighted loss term,
+learning rate, and completed or skipped optimizer updates. The original historical
+queue term uses detached embeddings and has no training gradient. Pass
+`--history-samples 2048` to report it separately using occupied queue slots.
 
 Two model variants are available:
 
@@ -312,8 +339,47 @@ spikevimformer-train \
   --output outputs/u1652-small-d2s
 ```
 
+Use the same model, dataset, and training schedule when resuming. Checkpoints written
+by this training entry point include optimizer, scheduler, and applicable scaler state.
+
 Use `--variant tiny` or reduce `--batch-size` if GPU memory is limited. Automatic mixed
 precision is enabled on CUDA by default and can be disabled with `--no-amp`.
+`--amp-dtype auto` (the default) prefers BF16 when every selected GPU supports it,
+otherwise it uses FP16 with gradient scaling. BF16's wider numeric range helps avoid
+overflow in spiking surrogate gradients. Use `--amp-dtype float16` to request FP16
+explicitly. HRAL ranking always runs in float32 for stability.
+
+### Four-GPU training
+
+Select GPUs with `--gpu-ids`; setting `CUDA_VISIBLE_DEVICES` alone does not enable
+multi-GPU execution. The following Bash command uses four GPUs with a total batch of
+32 pairs (8 pairs per GPU):
+
+```bash
+CUDA_VISIBLE_DEVICES=0,1,2,3 python -m scripts.train \
+  --data-root ./data \
+  --dataset University-1652 \
+  --direction drone2satellite \
+  --variant small \
+  --backbone-checkpoint pretrained/V3_19.0M_1x4.pth \
+  --device cuda \
+  --gpu-ids 0 1 2 3 \
+  --batch-size 32 \
+  --eval-batch-size 32 \
+  --output outputs/u1652-small-d2s-4gpu
+```
+
+`--gpu-ids` uses logical device indices after `CUDA_VISIBLE_DEVICES` is applied.
+For example, to use physical GPUs 4, 5, 6, and 7, set `CUDA_VISIBLE_DEVICES=4,5,6,7`
+and keep `--gpu-ids 0 1 2 3`. This is a single-process DataParallel command; launch
+with `python`, not `torchrun`. Training and validation forward passes are split
+across the selected GPUs, while gathered descriptors retain the full batch for
+the contrastive objectives. Checkpoints work with either single-GPU or multi-GPU runs.
+
+The effective training batch (capped by the number of shared locations) must be a
+multiple of the GPU count, with at least two pairs per GPU for BatchNorm. With four
+GPUs, use a batch size such as 8, 16, 32, or 64. If memory is still insufficient,
+reduce both `--batch-size` and `--eval-batch-size`.
 
 ## <a id="evaluation"></a>📊 Evaluation
 
@@ -339,8 +405,10 @@ spikevimformer-evaluate \
 ```
 
 Evaluation reports Recall@1, Recall@5, Recall@10, and Average Precision (AP). The model
-variant and number of classes are read from checkpoints produced by the current training
-script. For external checkpoints without metadata, provide `--variant` and `--num-classes`.
+uses the original benchmark convention: gallery identities with no matching query
+identity are excluded before scoring, and AP uses trapezoidal interpolation. The
+model variant and class count are read from metadata or inferred from supported legacy
+weights. External checkpoints can specify `--variant` and `--num-classes` explicitly.
 
 ## <a id="pre-trained-checkpoints"></a>🤗 Pre-trained Checkpoints
 
@@ -369,9 +437,14 @@ Download a fine-tuned SpikeViMFormer checkpoint and pass its path to
 load an E-SpikeFormer file because the backbone is already included in the fine-tuned
 checkpoint.
 
-> **Checkpoint compatibility:** the refactored package uses a clean parameter hierarchy.
-> Checkpoints created by the previous `sample4geo` implementation may require a one-time
-> key conversion. Do not silently ignore unmatched parameters when converting old weights.
+The evaluator translates known original `model_1.*` keys and loads the model strictly.
+The local 19M original checkpoints were checked against the restored parameter layout.
+Training checkpoints from the earlier experimental refactor have different training
+branches. Start a fresh training run from the matching ImageNet backbone when migrating.
+
+The released training branches come from the original `SNN.py` and use the single-step
+quantizer from the supplied backbone source. This entry point does not reproduce the
+separate NI-LIF ablation scripts.
 
 ## <a id="python-api"></a>🐍 Python API
 
@@ -392,7 +465,7 @@ print(descriptors.shape)  # torch.Size([2, 360])
 ```
 
 Descriptors returned in evaluation mode are L2-normalized. During training, the model also
-returns SSA descriptors, SHS logits, and SHS embeddings for the auxiliary objectives.
+returns raw pooled descriptors, spatial SSA features, and logits from both classifiers.
 
 ## <a id="testing"></a>✅ Testing
 
@@ -403,8 +476,8 @@ python -m compileall -q spikevimformer scripts
 pytest -q
 ```
 
-The smoke tests verify the Tiny model's training and inference interfaces, HRAL feature
-shapes, numerical stability, and gradient propagation.
+Tests cover forward and backward passes, the original loss equations, mixed precision,
+checkpoint loading, both datasets, and the original retrieval metric protocol.
 
 ## <a id="license"></a>🎫 License
 
