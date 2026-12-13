@@ -424,7 +424,7 @@ the SpikeViMFormer checkpoint folder:
 These files are passed to `spikevimformer-train` with `--backbone-checkpoint` and are only
 used to initialize the spike backbone.
 
-### Fine-tuned SpikeViMFormer checkpoints
+### Our SpikeViMFormer checkpoints
 
 The following folder contains the final DVGL checkpoints used for evaluation:
 
