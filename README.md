@@ -136,8 +136,8 @@ Download the base-model weights listed in the official
 
 | SpikeViMFormer model | CLI variant | Required E-SpikeFormer backbone | Download |
 | --- | --- | --- | --- |
-| SpikeViMFormer-T | `tiny` | `V3_10.0M_1x4.pth` | [Google Drive](https://drive.google.com/file/d/1pSGCOzrZNgHDxQXAp-Uelx61snIbQC1H/view?usp=drive_link) |
-| SpikeViMFormer-S | `small` | `V3_19.0M_1x4.pth` | [Google Drive](https://drive.google.com/file/d/1pHrampLjyE1kLr-4DS1WgSdnCVPzL6Tq/view?usp=sharing) |
+| SpikeViMFormer-T | `tiny` | `V3_10.0M_1x4.pth` | [E-SpikeFormer](https://github.com/BICLab/Spike-Driven-Transformer-V3) |
+| SpikeViMFormer-S | `small` | `V3_19.0M_1x4.pth` |[E-SpikeFormer](https://github.com/BICLab/Spike-Driven-Transformer-V3) |
 
 Store the downloaded files locally, for example:
 
@@ -418,8 +418,10 @@ The backbone weights required before DVGL training come from the official
 [E-SpikeFormer repository](https://github.com/BICLab/Spike-Driven-Transformer-V3), not from
 the SpikeViMFormer checkpoint folder:
 
-- SpikeViMFormer-T: [`V3_10.0M_1x4.pth`](https://drive.google.com/file/d/1pSGCOzrZNgHDxQXAp-Uelx61snIbQC1H/view?usp=drive_link)
-- SpikeViMFormer-S: [`V3_19.0M_1x4.pth`](https://drive.google.com/file/d/1pHrampLjyE1kLr-4DS1WgSdnCVPzL6Tq/view?usp=sharing)
+| SpikeViMFormer model | CLI variant | Required E-SpikeFormer backbone | Download |
+| --- | --- | --- | --- |
+| SpikeViMFormer-T | `tiny` | `V3_10.0M_1x4.pth` | [Google Drive](https://drive.google.com/drive/folders/1l_cMkAlHdEytL7SCkZkynEiIRTKvcNBQ?usp=drive_link) |
+| SpikeViMFormer-S | `small` | `V3_19.0M_1x4.pth` | [Google Drive](https://drive.google.com/drive/folders/1l_cMkAlHdEytL7SCkZkynEiIRTKvcNBQ?usp=drive_link) |
 
 These files are passed to `spikevimformer-train` with `--backbone-checkpoint` and are only
 used to initialize the spike backbone.
